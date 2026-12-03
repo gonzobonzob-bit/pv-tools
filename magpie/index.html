@@ -598,7 +598,7 @@
         <input type="date" id="noteDate" class="date-row">
         <div class="initials-row">
           <label for="initials">Initials</label>
-          <input type="text" id="initials" placeholder="ABC" maxlength="6" spellcheck="true" autocomplete="off">
+          <input type="text" id="initials" placeholder="ABC" maxlength="6" spellcheck="false" autocomplete="off">
         </div>
       </div>
       <div class="top-right">
@@ -847,12 +847,23 @@ function renderTemplateText(template, value){
   if(!bracketMatch) return template.trim();
   const bracket = bracketMatch[0];
   if(value === 'x'){
-    let result = template.replace(bracket, '');
-    result = result.replace(' to:', '').replace(' - pending', '').replace(' to', '');
-    return result.replace(/\s+/g,' ').trim();
+    let result = template.replace(bracket, '').replace(/\s+/g,' ').trim();
+    // Strip whatever connector word/punctuation is left dangling once the
+    // placeholder is gone (e.g. "...to:", "...to", "...- pending", "...-").
+    result = result.replace(/\s*(?:to:|to|-\s*pending|-)$/i, '').trim();
+    return result;
   } else {
     return template.replace(bracket, value);
   }
+}
+
+// User-typed or CSV-imported text (custom line labels/options, reminder
+// site/task) gets dropped into innerHTML templates below — escape it first
+// so a stray "<" or "&" can't eat part of the note or break the markup.
+function escapeHtml(str){
+  return String(str == null ? '' : str).replace(/[&<>"']/g, c=>({
+    '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'
+  }[c]));
 }
 
 let state = loadState();
@@ -1129,7 +1140,7 @@ function renderAddons(){
     const checked = !!state.customValues[def.id];
     if(checked) row.classList.add('ticked');
     row.innerHTML = `<span class="drag-handle" draggable="true" title="Drag to reorder">⠿</span>
-      <span class="item-label">${def.label}</span>
+      <span class="item-label">${escapeHtml(def.label)}</span>
       <div class="addon-actions">
         <input type="checkbox" ${checked?'checked':''}>
         <button class="edit-btn" type="button" title="Edit this line">✏️</button>
@@ -1165,10 +1176,11 @@ function renderAddons(){
     const val = state.customValues[def.id] || '';
     if(val) row.classList.add('filled');
     const opts = ['<option value="">— Select —</option>'];
-    def.options.forEach(o=> opts.push(`<option value="${o.replace(/"/g,'&quot;')}" ${o===val?'selected':''}>${o}</option>`));
+    def.options.forEach(o=> opts.push(`<option value="${escapeHtml(o)}" ${o===val?'selected':''}>${escapeHtml(o)}</option>`));
     opts.push(`<option value="x" ${val==='x'?'selected':''}>x — General selection</option>`);
+    const safeLabel = escapeHtml(def.label); // escape first, then re-add the <em> wrapper around the (still-escaped) placeholder
     row.innerHTML = `<span class="drag-handle" draggable="true" title="Drag to reorder">⠿</span>
-      <div class="tmpl-label">${def.label.replace(/\{[^}]+\}/, m=>'<em>'+m+'</em>')}</div>
+      <div class="tmpl-label">${safeLabel.replace(/\{[^}]+\}/, m=>'<em>'+m+'</em>')}</div>
       <div class="addon-actions">
         <select>${opts.join('')}</select>
         <button class="edit-btn" type="button" title="Edit this line">✏️</button>
@@ -1747,8 +1759,8 @@ function renderReminders(){
     row.innerHTML = `
       <span class="drag-handle" draggable="true" title="Drag to reorder">⠿</span>
       <div class="reminder-main">
-        <span class="reminder-site">${rem.site || '(no site name)'}</span>
-        <span class="reminder-task">${rem.task || ''}</span>
+        <span class="reminder-site">${escapeHtml(rem.site) || '(no site name)'}</span>
+        <span class="reminder-task">${escapeHtml(rem.task)}</span>
       </div>
       <div class="reminder-actions">
         <label class="done-toggle" title="Done — also used to select this line for bulk delete"><input type="checkbox" ${rem.done?'checked':''}> Done</label>
@@ -1944,7 +1956,7 @@ function openEditReminderForm(rem){
   bulkToggleWrap.style.display = 'none';
   editingReminderId = rem.id;
   reminderSiteInput.value = rem.site || '';
-  reminderTaskInput.value = rem.task;
+  reminderTaskInput.value = rem.task || '';
   selectedSwatch = rem.color;
   reminderSwatchesEl.querySelectorAll('.swatch').forEach(s=>
     s.classList.toggle('selected', s.dataset.hex === rem.color));
