@@ -70,6 +70,12 @@ day the tech happened to export decided the verdict.
 The slope is far steadier: two exports from one system ten days apart differed
 by 2.2% in k while cloudiness differed 60%.
 
+**Include at least one sunny day.** On a cloudy day a single appliance can outweigh
+the solar, so usage can seem to follow production when nothing is wrong. Lynx sets
+aside any day that made under 40% of the best nearby day and says how many it set
+aside. It cannot do that for a one-day export, or when every day was cloudy, so
+check the weather before acting on a flag from one of those.
+
 **If your platform will not export 7 days at 15-minute resolution, take the
 7-day hourly pull instead.** Tested against known outcomes, the slope still
 separates healthy from faulty at hourly and even 2-hourly sampling. Span beats
