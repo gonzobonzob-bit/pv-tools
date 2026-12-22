@@ -1666,6 +1666,24 @@ const CITATIONS = {
 //         crashes, 0 verdict/card-count diffs vs v1.51, rule3 gate exit
 //         0, selectors unchanged at 139, ids unchanged at 54, functions
 //         unchanged at 92.
+//
+//   v1.53 Low-sun days no longer count for or against a CT in the bleed check.
+//         Owner-reported: a cloudy stretch made a site look like it had a CT
+//         fault. On little sun one appliance outweighs production, so the slope
+//         describes the household. A day making under 40% of the best day within
+//         15 days of it is now set aside, counted, and named in the coverage
+//         note, including how many of those days had a rising slope.
+//         MEASURED on tests/corpus: every overall verdict unchanged. The bleed
+//         finding changes on enlighten_chart__6_ and __7_ only (two views of one
+//         system): 4 of 7 days were flagged, all 4 on low sun, and both sunny
+//         days were clean, so "[WORTH CHECKING]" became "No production-into-usage
+//         bleed detected". Three other headlines (Export_site01,
+//         enlighten_chart__2_ and __3_) only have their figures shift slightly.
+//         JUDGEMENT: the 40%. At 45% the grades are the same. At 30% those two
+//         files stay intermittent; at 50% GraphList_20260810151640 drops from
+//         strong to intermittent. No confirmed outcome settles which is right.
+//         LIMIT: a one-day export, or an export where every day was cloudy, has
+//         no sunny day to compare with and is graded as before.
 
 // ============================================================================
 
@@ -3631,8 +3649,41 @@ function checkPvBleed(points) {
   }
   if (days.length === 0) return null;
 
-
   const FLAG = 0.25, STRONG = 0.45;
+
+  // v1.53 LOW-SUN DAYS. On a cloudy day production is small and covers a narrow
+  // range, so one appliance coming on at midday outweighs it and the slope reports
+  // the household, not the CT. The same goes for a clean result on such a day.
+  // A day producing under LOW_SUN_FRACTION of the best day near it is therefore
+  // neither flagged nor cleared; it is counted and disclosed like the other
+  // unevaluated days. The best day itself always stays, so this can never empty
+  // the list. Days cut short by the export window can land here too, which is why
+  // the card text says "weather or a partial day".
+  // Compared within LOW_SUN_WINDOW_DAYS either side, not the whole file, so that
+  // winter days in a year-long export are not all measured against June.
+  // The fraction is a JUDGEMENT value, not calibrated on confirmed outcomes.
+  // LIMIT: it needs another day to compare with. A one-day export, or a stretch
+  // where every day was cloudy, is still judged as before.
+  const LOW_SUN_FRACTION = 0.4;
+  const LOW_SUN_WINDOW_DAYS = 15;
+  const lowSunDays = [];
+  {
+    const span = LOW_SUN_WINDOW_DAYS * 86400000;
+    const isLow = days.map(d => {
+      if (d.pvWh === null) return false;
+      let best = 0;
+      for (const o of days) {
+        if (o.pvWh !== null && o.pvWh > best && Math.abs(o.startMs - d.startMs) <= span) best = o.pvWh;
+      }
+      return d.pvWh < LOW_SUN_FRACTION * best;
+    });
+    for (let i = days.length - 1; i >= 0; i--) {
+      if (isLow[i]) lowSunDays.unshift(days.splice(i, 1)[0]);
+    }
+  }
+  excluded.lowSun = lowSunDays.length;
+  const nLowSunFlagged = lowSunDays.filter(d => d.k >= FLAG).length;
+
   // True median. `ks[Math.floor(len/2)]` returns the UPPER middle element on an
   // even-length array, not the average of the middle pair — an upward bias on
   // every export with an even number of qualifying days. Caught on a real Tesla
@@ -3892,7 +3943,8 @@ function checkPvBleed(points) {
            nFlaggedDays: flaggedDays.length, persistence, medianRatio, peakDay,
            recentPersistence, recentMedianK, nRecent: recent.length, nRecentFlagged: recentFlagged.length,
            flaggedDays, flaggedDayList: flaggedDays.map(d=>d.day),
-           nExcludedDays: excluded.lowProduction + excluded.shortDaylight, excluded };
+           nExcludedDays: excluded.lowProduction + excluded.shortDaylight + excluded.lowSun, excluded,
+           lowSunDays, nLowSunFlagged };
 }
 
 /** Late-night sustained-load observation — info-only, never an issue, never
@@ -6143,8 +6195,13 @@ const dropout = checkMaskedTelemetryDropout(points, telemetrySchema);
       + (bleed.excluded.lowProduction ? `; ${bleed.excluded.lowProduction} had too little production` : '')
       + (bleed.excluded.shortDaylight ? `; ${bleed.excluded.shortDaylight} had too short a daylight window` : '')
       + (bleed.excluded.noVariation ? `; ${bleed.excluded.noVariation} had no variation in daylight production to fit a slope against` : '')
+      + (bleed.excluded.lowSun ? `; ${bleed.excluded.lowSun} made under 40% of the best nearby day's production (weather or a partial day)`
+          + (bleed.nLowSunFlagged ? `, and usage rose with production on ${bleed.nLowSunFlagged} of those, which on so little sun can be ordinary household use` : '') : '')
       + `. Those days are neither cleared nor flagged.`
     : '';
+
+  // One evaluated day is not always one day of data: the others may have been set aside.
+  const oneDayText = (bleed && bleed.nExcludedDays) ? 'the only day in this export that could be evaluated' : 'the single day in this export';
 
   if (mode === 'tesla_derived') {
     // Not applicable, but NOT silent. The standing rule is that a check must
@@ -6194,7 +6251,7 @@ const dropout = checkMaskedTelemetryDropout(points, telemetrySchema);
       headline: `[LOW CONFIDENCE — coarse interval] Usage appears to track production (k = ${bleed.medianK.toFixed(2)})`,
       resolution: 'confirm with a finer-resolution export before dispatching',
       seeing: `Consumption rises about ${pctC}W for every 100W produced across ${bleed.nFlaggedDays} of ${bleed.nDays} day(s). This export samples every ${Math.round(medianIntervalMinutes)} minutes, and the step-change correlation check declines to run at this resolution for the same reason: coarse samples average away the short-timescale behaviour these statistics read. The slope is more robust to coarse sampling than the correlation is, but not enough to dispatch on by itself.`
-        + (bleed.singleDay ? ` This export also covers only ONE day, so persistence is not measurable here either — there is no second day to compare against, and the internal persistence figure sits at its maximum by arithmetic rather than by evidence.` : '')
+        + (bleed.singleDay ? ` ${bleed.nExcludedDays ? 'Only ONE day here could be evaluated' : 'This export also covers only ONE day'}, so persistence is not measurable here either — there is no second day to compare against, and the internal persistence figure sits at its maximum by arithmetic rather than by evidence.` : '')
         + coverageNote,
       plainSummary: `Usage looks like it may be following production, which can mean a sensor is picking up solar output. The data is too coarse to be sure.`,
       recommendation: `<strong>Before dispatching:</strong> pull the same site again at the finest interval the portal offers — 15 minutes or better — covering at least three days. If the pattern holds at that resolution the finding will report at full confidence.<br><strong>Do not book a truck on this card alone.</strong>`
@@ -6231,7 +6288,7 @@ const dropout = checkMaskedTelemetryDropout(points, telemetrySchema);
           ? `over the ${spanH.toFixed(1)}-hour window this export actually covers — less than a full day, so a full day would run higher`
           : `per day, from this export's own integrated production of ${medDayKwh.toFixed(0)} kWh/day`})`
       : '';
-    const dayWord = bleed.nDays === 1 ? 'the one day in this export' : `${bleed.nFlaggedDays} of ${bleed.nDays} days`;
+    const dayWord = bleed.nDays === 1 ? (bleed.nExcludedDays ? oneDayText : 'the one day in this export') : `${bleed.nFlaggedDays} of ${bleed.nDays} days`;
     // SINGLE-DAY PERSISTENCE DISCLOSURE (v1.26). See the block comment in
     // checkPvBleed: with one evaluated day both persistence figures are locked at
     // 1.00 by arithmetic, not measurement, so a single flagged day is
@@ -6239,7 +6296,7 @@ const dropout = checkMaskedTelemetryDropout(points, telemetrySchema);
     // 40 real files are single-day exports carrying a bleed verdict. The slope is
     // real and stays at issue tier; only the persistence claim is withdrawn.
     const persistenceNote = bleed.singleDay
-      ? ` <strong>What this file cannot tell you:</strong> this export covers ONE day, so persistence is not measurable here. This check normally separates a wiring fault (present every sunny day) from a solar-scheduled load or hot weather (present on some days) by comparing days against each other — with a single day there is nothing to compare, and the internal persistence figure sits at its maximum by arithmetic rather than by evidence. The slope above IS measured; the claim that it is persistent is NOT. Verified by slicing real multi-day exports: one file grades 'intermittent' across its 7 days while its single strongest day, read alone, grades 'strong' — same data, different verdict, decided only by how much context the export included.`
+      ? ` <strong>What this file cannot tell you:</strong> ${bleed.nExcludedDays ? 'only ONE day here could be evaluated' : 'this export covers ONE day'}, so persistence is not measurable here. This check normally separates a wiring fault (present every sunny day) from a solar-scheduled load or hot weather (present on some days) by comparing days against each other — with a single day there is nothing to compare, and the internal persistence figure sits at its maximum by arithmetic rather than by evidence. The slope above IS measured; the claim that it is persistent is NOT. Verified by slicing real multi-day exports: one file grades 'intermittent' across its 7 days while its single strongest day, read alone, grades 'strong' — same data, different verdict, decided only by how much context the export included.`
       : (bleed.nFlaggedDays === bleed.nDays
           ? ` Present on every one of the ${bleed.nDays} evaluated days, which is what a wiring fault looks like and what a weather- or schedule-driven load does not.`
           : ` Present on ${bleed.nFlaggedDays} of ${bleed.nDays} evaluated days.`);
@@ -6265,7 +6322,7 @@ const dropout = checkMaskedTelemetryDropout(points, telemetrySchema);
       headline: (ctCorroborates ? '[TWO CHECKS AGREE] ' : '') + `Usage reading rises ${pct}W for every 100W produced${bleed.severity==='moderate' ? ' (moderate)' : ''}`,
       resolution:'investigate consumption CT placement — likely reading the PV conductor',
       measured: (bleed.nDays === 1
-        ? `Usage rises ${bleed.medianK.toFixed(2)} W for every 1 W produced (bleed slope k = ${bleed.medianK.toFixed(2)}), measured across the single day in this export.`
+        ? `Usage rises ${bleed.medianK.toFixed(2)} W for every 1 W produced (bleed slope k = ${bleed.medianK.toFixed(2)}), measured across ${oneDayText}.`
         : `Usage rises ${bleed.medianK.toFixed(2)} W for every 1 W produced (bleed slope k = ${bleed.medianK.toFixed(2)}) — median across ${bleed.nDays} days, peaking at ${bleed.maxK.toFixed(2)} on ${escHtml(bleed.peakDay)}.`)
         + (ctCorroborates ? ` Corroborating measure on the same file: ${ctFigures}.` : ''),
       seeing:`Consumption tracks production as a scaled copy of its whole daily shape, not just in fast wiggles — and it does so on ${dayWord}. Across the four reference systems checked so far, healthy ones top out at 0.21 W per W and confirmed cross-talk starts at 0.30; that reference set is small, so treat this as a strong lead rather than a settled verdict.${baselineNote}${persistenceNote}${agreementNote}${coverageNote}`,
@@ -6405,8 +6462,8 @@ const dropout = checkMaskedTelemetryDropout(points, telemetrySchema);
       // can be present on some days and absent on others. Scoped rather than
       // broadened into a clearance the file does not support.
       seeing: bleed.nDays === 1
-      ? `Consumption does not scale with production: usage ${slopeWords(bleed.medianK).verb} ${slopeWords(bleed.medianK).mag.toFixed(2)} W per 1 W produced (bleed slope k = ${bleed.medianK.toFixed(2)}) on the single day in this export, against a flag threshold of 0.25. Scope: this clears the one day measured. It cannot show the pattern is absent on other days — this signature can be present on some days and not others, which is what the "worth checking" tier of this same check reports on multi-day exports. A three-day-or-longer export is what turns this into a clearance.${coverageNote}`
-      : `Consumption does not scale with production: usage ${slopeWords(bleed.medianK).verb} ${slopeWords(bleed.medianK).mag.toFixed(2)} W per 1 W produced (bleed slope k = ${bleed.medianK.toFixed(2)}, median across ${bleed.nDays} days, peak ${bleed.maxK.toFixed(2)}), against a flag threshold of 0.25. No day in this export crossed it.${coverageNote}`,
+      ? `Consumption does not scale with production: usage ${slopeWords(bleed.medianK).verb} ${slopeWords(bleed.medianK).mag.toFixed(2)} W per 1 W produced (bleed slope k = ${bleed.medianK.toFixed(2)}) on ${oneDayText}, against a flag threshold of 0.25. Scope: this clears the one day measured. It cannot show the pattern is absent on other days — this signature can be present on some days and not others, which is what the "worth checking" tier of this same check reports on multi-day exports. A three-day-or-longer export is what turns this into a clearance.${coverageNote}`
+      : `Consumption does not scale with production: usage ${slopeWords(bleed.medianK).verb} ${slopeWords(bleed.medianK).mag.toFixed(2)} W per 1 W produced (bleed slope k = ${bleed.medianK.toFixed(2)}, median across ${bleed.nDays} days, peak ${bleed.maxK.toFixed(2)}), against a flag threshold of 0.25. No ${bleed.nLowSunFlagged ? 'evaluated day' : 'day in this export'} crossed it.${coverageNote}`,
       recommendation:'None.',
       plainSummary:'The usage reading moves independently of solar production, which is what a correctly placed consumption sensor looks like.' });
   }
